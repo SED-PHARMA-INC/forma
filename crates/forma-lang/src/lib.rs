@@ -133,7 +133,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Remesh, Bisect & Import:\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — exact watertight half-space plane cut + planar cap\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in forma-server)"
+             - `load(\"path.glb|obj|stl|step|stp\")` — import external 3D asset (or uploaded key in forma-server)"
         ),
         "scene" => Ok(
             "Forma-Pipe // Multi-Object Scene Graph & Previews:\n\

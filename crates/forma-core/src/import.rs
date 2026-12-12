@@ -1,6 +1,9 @@
-//! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.gltf`, `.obj`, `.stl`).
+//! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.gltf`, `.obj`, `.stl`, `.step`, `.stp`).
 //! Supports full glTF 2.0 PBR textures (baseColor, normal, metallicRoughness, occlusion, emissive),
-//! alpha-mask foliage cutout, custom vertex normals, UV0, node hierarchies, and high-poly scans.
+//! ISO 10303-21 STEP B-Rep/faceted solids & assemblies, alpha-mask foliage cutout, custom vertex normals,
+//! UV0, node hierarchies, and high-poly scans.
+
+pub use crate::step_import::{detect_step_length_unit_meters, read_step_bytes};
 
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
@@ -1063,24 +1066,27 @@ fn read_gltf_parsed(
     Ok(out)
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `stl`) with optional `yup` override for `.glb`.
+/// Import mesh bytes by format extension (`glb`, `obj`, `stl`, `step`, `stp`) with optional `yup` override for `.glb`.
 pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
         "glb" => read_glb_bytes_with_opts(bytes, yup),
         "obj" => read_obj_bytes(bytes),
         "stl" => read_stl_bytes(bytes),
-        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .gltf, .obj, .stl)")),
+        "step" | "stp" => crate::step_import::read_step_bytes(bytes),
+        other => Err(format!(
+            "unsupported import extension '.{other}' (supported: .glb, .gltf, .obj, .stl, .step, .stp)"
+        )),
     }
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `stl`).
+/// Import mesh bytes by format extension (`glb`, `obj`, `stl`, `step`, `stp`).
 pub fn import_mesh_bytes(bytes: &[u8], ext: &str) -> Result<PolyMesh, String> {
     import_mesh_bytes_with_opts(bytes, ext, None)
 }
 
 type AssetCacheKey = (PathBuf, Option<SystemTime>, u64, Option<bool>);
 
-/// Import mesh file from disk by extension (`.glb`, `.gltf`, `.obj`, `.stl`) with automatic
+/// Import mesh file from disk by extension (`.glb`, `.gltf`, `.obj`, `.stl`, `.step`, `.stp`) with automatic
 /// mtime-validated in-memory caching (makes multi-frame animation & instancing near-instant!).
 pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh, String> {
     static CACHE: OnceLock<Mutex<HashMap<AssetCacheKey, Arc<PolyMesh>>>> = OnceLock::new();

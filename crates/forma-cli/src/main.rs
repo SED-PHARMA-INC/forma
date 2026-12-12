@@ -9,7 +9,7 @@
 //!   forma version | --version | -V
 
 use forma_core::audio::{synthesize_audio, write_wav};
-use forma_core::pathtrace::active_compute_backend;
+use forma_core::pathtrace::{active_compute_backend, effective_cpu_threads, set_max_cpu_threads};
 use forma_core::postfx::{compose_laser_wipe, draw_hud_badge};
 use forma_core::video::{encode_jpeg_rgb, write_video};
 use forma_core::{AudioCue, ComputeDevice, RenderMode, Scene, Unit};
@@ -28,13 +28,16 @@ fn print_help() {
         "forma {VERSION} — pure-Rust headless 3D CAD, PBR path tracer & cinema engine for AI agents\n\
          \n\
          USAGE:\n\
-           forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--scene] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--mode preview|pbr|clay|wireframe] [--device auto|gpu|cpu] [--width W --height H --samples N] [--size 512] [--view quad|front|back|right|left|top|iso] [--draw blueprint.svg] [file|-]\n\
-           forma render [--scene] [--mode preview|pbr|clay|wireframe] [--device auto|gpu|cpu] [--width W --height H] [--samples 32] [--frame F] [--total-frames N] [--fps 30] [--no-denoise] [--size 512] [--view quad|...] --out out.png [file|-]\n\
-           forma film [--device auto|gpu|cpu] [--width 1280] [--height 720] [--fps 30] [--frames 1..180] [--samples 24] [--mode pbr|clay|wireframe] [--breakdown] [--quality 93] [--no-denoise] [--audio out.wav] --out commercial.(mp4|mov) [file|-]\n\
+           forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--scene] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--mode preview|pbr|clay|wireframe] [--device auto|gpu|cpu] [--threads N] [--width W --height H --samples N] [--size 512] [--view quad|front|back|right|left|top|iso] [--draw blueprint.svg] [file|-]\n\
+           forma render [--scene] [--mode preview|pbr|clay|wireframe] [--device auto|gpu|cpu] [--threads N] [--width W --height H] [--samples 32] [--frame F] [--total-frames N] [--fps 30] [--no-denoise] [--size 512] [--view quad|...] --out out.png [file|-]\n\
+           forma film [--device auto|gpu|cpu] [--threads N] [--width 1280] [--height 720] [--fps 30] [--frames 1..180] [--samples 24] [--mode pbr|clay|wireframe] [--breakdown] [--quality 93] [--no-denoise] [--audio out.wav] --out commercial.(mp4|mov) [file|-]\n\
            forma draw [--scene] --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]\n\
            forma version | --version | -V\n\
            forma --help\n\
+         \n\
+         ENV:\n\
+           FORMA_THREADS=N  Limit CPU rendering threads (overridden by --threads N; prevents saturating shared servers)\n\
          \n\
          EXIT CODES:\n\
            0  Success\n\
@@ -296,6 +299,22 @@ fn main() {
                 });
                 i += 2;
             }
+            "--threads" | "-j" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --threads requires positive integer");
+                    process::exit(2);
+                }
+                let n: usize = args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("ERR: invalid --threads '{}'", args[i + 1]);
+                    process::exit(2);
+                });
+                if n == 0 {
+                    eprintln!("ERR: --threads must be >= 1");
+                    process::exit(2);
+                }
+                set_max_cpu_threads(Some(n));
+                i += 2;
+            }
             "--size" => {
                 if i + 1 >= args.len() {
                     eprintln!("ERR: --size requires pixel integer");
@@ -506,7 +525,7 @@ fn main() {
             // - In Auto/Hybrid mode, ALL remaining CPU cores simultaneously steal & trace whole frames
             //   (finished with unified 3ms Metal GPU Post-FX for 100% seamless frame-to-frame parity!)
             // =========================================================================
-            let n_cpu = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4);
+            let n_cpu = effective_cpu_threads(4);
             let run_cpu_worker = compute_device == ComputeDevice::Auto && n_cpu >= 4 && n_frames >= 4;
             let prefetch_workers = if run_cpu_worker { 2usize } else { 2usize.min(n_cpu.max(1)) };
             let cpu_trace_threads = if run_cpu_worker {
