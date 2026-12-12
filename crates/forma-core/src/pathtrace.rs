@@ -443,7 +443,7 @@ impl Bvh {
 
         #[cfg(not(target_arch = "wasm32"))]
         if n >= 4096 {
-            let n_threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1);
+            let n_threads = effective_cpu_threads(1);
             if n_threads >= 4 {
                 return Self::build_parallel(tris, centroids, tbounds);
             }
@@ -1752,10 +1752,7 @@ fn prepare_scene(parts: &[(&str, &PolyMesh)], studio: &StudioConfig) -> Result<P
     let built_parts: Vec<BuiltPart> = {
         #[cfg(not(target_arch = "wasm32"))]
         if parts.len() >= 4 {
-            let n_threads = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-                .min(parts.len());
+            let n_threads = effective_cpu_threads(4).min(parts.len());
             let chunk = parts.len().div_ceil(n_threads);
             let mut chunks_out: Vec<Vec<BuiltPart>> = std::thread::scope(|scope| {
                 let mut handles = Vec::new();
@@ -2982,12 +2979,49 @@ fn trace_wireframe(sc: &PreparedScene, mut ro: F3, mut rd: F3, _rng: &mut Rng) -
     (radiance, g_albedo, g_normal, g_depth)
 }
 
+/// Global process-level CPU thread cap (`0` = unset, falls back to `FORMA_THREADS` env var or host cores).
+static MAX_CPU_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Configure the maximum number of CPU threads used by path tracing & parallel BVH/geometry builds.
+/// Pass `None` to clear the explicit cap (still respects `FORMA_THREADS` environment variable).
+pub fn set_max_cpu_threads(max_threads: Option<usize>) {
+    MAX_CPU_THREADS.store(max_threads.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Return the effective CPU worker thread budget, respecting (in priority order):
+/// 1. Explicit `set_max_cpu_threads(Some(n))` (e.g. CLI `--threads N`),
+/// 2. `FORMA_THREADS` environment variable,
+/// 3. Host `std::thread::available_parallelism()`, clamped to `1..=avail`.
+pub fn effective_cpu_threads(fallback: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = fallback;
+        1usize
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let avail = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(fallback)
+            .max(1);
+        let configured = MAX_CPU_THREADS.load(Ordering::Relaxed);
+        if configured >= 1 {
+            return configured.min(avail);
+        }
+        if let Ok(raw) = std::env::var("FORMA_THREADS") {
+            if let Ok(parsed) = raw.trim().parse::<usize>() {
+                if parsed >= 1 {
+                    return parsed.min(avail);
+                }
+            }
+        }
+        avail
+    }
+}
+
 /// Return a concise description of the compute backend that will execute rendering.
 pub fn active_compute_backend(device: ComputeDevice) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    let n_cpu = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4);
-    #[cfg(target_arch = "wasm32")]
-    let n_cpu = 1usize;
+    let n_cpu = effective_cpu_threads(4);
 
     if device == ComputeDevice::Cpu {
         return format!("CPU ({n_cpu} threads)");
@@ -3542,10 +3576,7 @@ impl PreparedFrame {
         let w = width.clamp(64, 3840);
         let h = height.clamp(64, 2160);
         let spp = samples.clamp(1, 512);
-        #[cfg(not(target_arch = "wasm32"))]
-        let avail = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4);
-        #[cfg(target_arch = "wasm32")]
-        let avail = 1usize;
+        let avail = effective_cpu_threads(4);
         let threads = max_threads.unwrap_or(avail).clamp(1, avail);
 
         let (hdr4, alb4, nrm4) = self.trace_cpu_band_f4(w, h, spp, 0, h, threads);
@@ -3571,7 +3602,7 @@ impl PreparedFrame {
         let w = width.clamp(64, 3840);
         let h = height.clamp(64, 2160);
         let spp = samples.clamp(1, 512);
-        let n_cpu = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1);
+        let n_cpu = effective_cpu_threads(1);
 
         // For tiny thumbnails (< 0.4M ray-samples), pure single-cmd GPU has lowest launch latency
         if n_cpu < 2 || (w * h * spp) < 400_000 {

@@ -31,6 +31,7 @@ pub mod render;
 pub mod scene;
 pub mod selector;
 pub mod spatial;
+pub mod step_import;
 pub mod studio;
 pub mod texture;
 pub mod units;

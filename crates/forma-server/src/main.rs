@@ -2,7 +2,7 @@
 //!
 //! Designed as a lightweight (~1.3 MB, <5 MB scratch container) drop-in runtime service
 //! replacing heavy headless cloud Blender workers for procedural 3D synthesis and runtime
-//! asset processing (import .glb/.obj/.stl -> decimate/transform/boolean -> export).
+//! asset processing (import .glb/.obj/.stl/.step/.stp -> decimate/transform/boolean -> export).
 //!
 //! Endpoints:
 //!   GET  /health                              -> {"status":"ok","version":"...","workers":N}
@@ -111,10 +111,19 @@ fn parse_args() -> Config {
                 workers = args[i + 1].parse().unwrap_or(default_workers).clamp(1, 64);
                 i += 2;
             }
+            "--threads" | "-j" if i + 1 < args.len() => {
+                if let Ok(n) = args[i + 1].parse::<usize>() {
+                    if n >= 1 {
+                        forma_core::pathtrace::set_max_cpu_threads(Some(n));
+                    }
+                }
+                i += 2;
+            }
             "-h" | "--help" => {
                 println!(
                     "forma-server {VERSION} — headless pure-Rust 3D HTTP microservice\n\
-                     USAGE: forma-server [--bind 127.0.0.1:8080] [--workers 4]\n\
+                     USAGE: forma-server [--bind 127.0.0.1:8080] [--workers 4] [--threads 2]\n\
+                     ENV: FORMA_BIND, FORMA_WORKERS, FORMA_THREADS\n\
                      ENDPOINTS:\n\
                        GET  /health\n\
                        GET  /spec[?dialect=compact|gbnf=1|topic=deform|curves|uv|remesh|scene]\n\
