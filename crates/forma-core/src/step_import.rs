@@ -222,6 +222,9 @@ impl<'a> Parser<'a> {
                 } else {
                     break;
                 }
+            } else if b == b'\r' || b == b'\n' {
+                // ISO 10303-21 Section 7.3.3.2: line-wrap newlines inside strings are non-semantic
+                continue;
             } else {
                 out.push(b);
             }
@@ -1112,12 +1115,38 @@ impl StepDoc {
         }
 
         // Assembly links: parent_rep -> Vec<(child_rep, transform_mat4)>
+        // Use NEXT_ASSEMBLY_USAGE_OCCURRENCE (relating=parent, related=child) when available
+        // so both SolidWorks (rep1=child, rep2=parent) and FreeCAD/OCCT (rep1=parent, rep2=child)
+        // resolve parent/child direction & rigid transform with 100% accuracy!
+        let mut nauo_parent_child: HashMap<u64, (u64, u64)> = HashMap::new();
+        for (&id, e) in &self.entities {
+            if e.kind == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
+                if let (Some(parent_pd), Some(child_pd)) = (
+                    e.args.get(3).and_then(|v| v.as_ref()),
+                    e.args.get(4).and_then(|v| v.as_ref()),
+                ) {
+                    nauo_parent_child.insert(id, (parent_pd, child_pd));
+                }
+            }
+        }
+        let rep_belongs_to_pd = |rep_id: u64, pd_id: u64| -> bool {
+            let Some(reps) = pd_to_reps.get(&pd_id) else { return false };
+            if reps.contains(&rep_id) {
+                return true;
+            }
+            if let Some(links) = rep_to_rep_links.get(&rep_id) {
+                return links.iter().any(|l| reps.contains(l));
+            }
+            false
+        };
+
         let mut asm_edges: HashMap<u64, Vec<(u64, [[f64; 4]; 4])>> = HashMap::new();
         let mut child_reps: HashSet<u64> = HashSet::new();
         for e in self.entities.values() {
             if e.kind == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
                 let Some(rel_id) = e.args.first().and_then(|v| v.as_ref()) else { continue };
                 let Some(rel) = self.get(rel_id) else { continue };
+                let pds_id = e.args.get(1).and_then(|v| v.as_ref());
                 // Look for REPRESENTATION_RELATIONSHIP + REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION
                 let (rep1, rep2, xform_id) = if let (Some(rr), Some(rrt)) = (
                     rel.part_args("REPRESENTATION_RELATIONSHIP"),
@@ -1135,10 +1164,31 @@ impl StepDoc {
                         rel.args.get(4).and_then(|v| v.as_ref()),
                     )
                 };
-                let (Some(child_r), Some(parent_r)) = (rep1, rep2) else { continue };
-                let xform = xform_id
-                    .and_then(|tid| self.item_defined_transform(tid))
-                    .unwrap_or_else(mat4_identity);
+                let (Some(r1), Some(r2)) = (rep1, rep2) else { continue };
+
+                // Determine whether rep1=parent & rep2=child (OCCT/FreeCAD) vs rep1=child & rep2=parent (SolidWorks)
+                let mut r1_is_parent = false;
+                if let Some(pds) = pds_id {
+                    if let Some(&nauo_id) = pds_to_pd.get(&pds) {
+                        if let Some(&(parent_pd, child_pd)) = nauo_parent_child.get(&nauo_id) {
+                            if rep_belongs_to_pd(r1, parent_pd) && rep_belongs_to_pd(r2, child_pd) {
+                                r1_is_parent = true;
+                            }
+                        }
+                    }
+                }
+                let (parent_r, child_r, xform) = if r1_is_parent {
+                    // rep1 = parent, rep2 = child -> ITEM_DEFINED_TRANSFORMATION maps child_ax (arg 3) -> parent_ax (arg 2)
+                    let m = xform_id
+                        .and_then(|tid| self.item_defined_transform_dir(tid, true))
+                        .unwrap_or_else(mat4_identity);
+                    (r1, r2, m)
+                } else {
+                    let m = xform_id
+                        .and_then(|tid| self.item_defined_transform_dir(tid, false))
+                        .unwrap_or_else(mat4_identity);
+                    (r2, r1, m)
+                };
                 asm_edges.entry(parent_r).or_default().push((child_r, xform));
                 child_reps.insert(child_r);
             }
@@ -1218,13 +1268,18 @@ impl StepDoc {
         results
     }
 
-    fn item_defined_transform(&self, id: u64) -> Option<[[f64; 4]; 4]> {
+    fn item_defined_transform_dir(&self, id: u64, invert_order: bool) -> Option<[[f64; 4]; 4]> {
         let e = self.get(id)?;
         let args = e.part_args("ITEM_DEFINED_TRANSFORMATION")?;
-        let from_ax = args.get(2).and_then(|v| v.as_ref()).and_then(|r| self.axis2_placement(r))?;
-        let to_ax = args.get(3).and_then(|v| v.as_ref()).and_then(|r| self.axis2_placement(r))?;
-        // STEP ITEM_DEFINED_TRANSFORMATION maps from_ax (child) -> to_ax (parent)
-        Some(mat4_mul(&to_ax.to_mat4(), &from_ax.inverse_mat4()))
+        let ax1 = args.get(2).and_then(|v| v.as_ref()).and_then(|r| self.axis2_placement(r))?;
+        let ax2 = args.get(3).and_then(|v| v.as_ref()).and_then(|r| self.axis2_placement(r))?;
+        if invert_order {
+            // ax1 = parent placement, ax2 = child origin -> maps child into parent
+            Some(mat4_mul(&ax1.to_mat4(), &ax2.inverse_mat4()))
+        } else {
+            // SolidWorks default: ax1 = child origin, ax2 = parent placement
+            Some(mat4_mul(&ax2.to_mat4(), &ax1.inverse_mat4()))
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1347,9 +1402,18 @@ impl StepDoc {
 
         let mut outer_loops: Vec<Vec<Vec3>> = Vec::new();
         let mut inner_loops: Vec<Vec<Vec3>> = Vec::new();
+        let mut pole_verts: Vec<Vec3> = Vec::new();
         for bid in bound_ids {
             let Some(be) = self.get(bid) else { continue };
             let Some(loop_id) = be.args.get(1).and_then(|v| v.as_ref()) else { continue };
+            if let Some(le) = self.get(loop_id) {
+                if le.kind == "VERTEX_LOOP" {
+                    if let Some(vp) = le.args.get(1).and_then(|v| v.as_ref()).and_then(|r| self.vertex_point(r)) {
+                        pole_verts.push(vp);
+                    }
+                    continue;
+                }
+            }
             let orient = be.args.get(2).and_then(|v| v.as_bool()).unwrap_or(true);
             let pts = self.extract_loop_points(loop_id, orient);
             if pts.len() < 3 {
@@ -1397,7 +1461,7 @@ impl StepDoc {
                         sid.args.get(2).and_then(|v| v.as_f64()),
                         sid.args.get(3).and_then(|v| v.as_f64()),
                     ) {
-                        tessellate_conical_face(&all_loops, &frame, radius, semi_angle, same_sense)
+                        tessellate_conical_face(&all_loops, &pole_verts, &frame, radius, semi_angle, same_sense)
                     } else {
                         tessellate_fallback_loops(&all_loops, same_sense)
                     }
@@ -1407,7 +1471,7 @@ impl StepDoc {
                         sid.args.get(1).and_then(|v| v.as_ref()).and_then(|r| self.axis2_placement(r)),
                         sid.args.get(2).and_then(|v| v.as_f64()),
                     ) {
-                        tessellate_spherical_face(&all_loops, &frame, radius, same_sense)
+                        tessellate_spherical_face(&all_loops, &pole_verts, &frame, radius, same_sense)
                     } else {
                         tessellate_fallback_loops(&all_loops, same_sense)
                     }
@@ -2419,6 +2483,9 @@ fn tessellate_cylindrical_face(
     tessellate_uv_trimmed_surface(
         non_periodic_loops,
         TAU / CIRCLE_SEGS_FULL as f64,
+        None,
+        true,
+        false,
         &|a, z| frame.to_world(radius * a.cos(), radius * a.sin(), z),
         same_sense,
     )
@@ -2426,6 +2493,7 @@ fn tessellate_cylindrical_face(
 
 fn tessellate_conical_face(
     loops: &[Vec<Vec3>],
+    pole_verts: &[Vec3],
     frame: &Frame3,
     radius: f64,
     semi_angle: f64,
@@ -2490,10 +2558,14 @@ fn tessellate_conical_face(
         }
         return tris;
     }
-    // Single circular cap + apex (true cone tip!)
-    if periodic_z.len() == 1 && uv_loops.is_empty() && tan_a.abs() > 1e-9 {
+    // Single circular cap + apex (explicit VERTEX_LOOP apex or analytic cone tip!)
+    if periodic_z.len() == 1 && uv_loops.is_empty() && (tan_a.abs() > 1e-9 || !pole_verts.is_empty()) {
         let z_base = periodic_z[0];
-        let z_apex = -radius / tan_a;
+        let z_apex = if let Some(&pv) = pole_verts.first() {
+            frame.to_local(pv).z
+        } else {
+            -radius / tan_a
+        };
         let (z0, z1) = if z_base < z_apex { (z_base, z_apex) } else { (z_apex, z_base) };
         let n = CIRCLE_SEGS_FULL;
         let mut tris = Vec::with_capacity(n * 2);
@@ -2514,11 +2586,20 @@ fn tessellate_conical_face(
     if uv_loops.is_empty() {
         return tessellate_fallback_loops(loops, same_sense);
     }
-    tessellate_uv_trimmed_surface(uv_loops, TAU / CIRCLE_SEGS_FULL as f64, &eval_cone, same_sense)
+    tessellate_uv_trimmed_surface(
+        uv_loops,
+        TAU / CIRCLE_SEGS_FULL as f64,
+        None,
+        true,
+        false,
+        &eval_cone,
+        same_sense,
+    )
 }
 
 fn tessellate_spherical_face(
     loops: &[Vec<Vec3>],
+    pole_verts: &[Vec3],
     frame: &Frame3,
     radius: f64,
     same_sense: bool,
@@ -2563,7 +2644,12 @@ fn tessellate_spherical_face(
             uv_loops.push(uv);
         }
     }
-    // Spherical zone / hemisphere / cap bounded by latitude ring(s)
+    // Spherical zone / hemisphere / cap bounded by latitude ring(s) and/or VERTEX_LOOP pole(s)
+    for &pv in pole_verts {
+        let l = frame.to_local(pv);
+        let r_xy = (l.x * l.x + l.y * l.y).sqrt();
+        periodic_phis.push(l.z.atan2(r_xy));
+    }
     if !periodic_phis.is_empty() && uv_loops.is_empty() {
         periodic_phis.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let (p0, p1) = if periodic_phis.len() >= 2 {
@@ -2597,7 +2683,15 @@ fn tessellate_spherical_face(
     if uv_loops.is_empty() {
         return tessellate_fallback_loops(loops, same_sense);
     }
-    tessellate_uv_trimmed_surface(uv_loops, TAU / CIRCLE_SEGS_FULL as f64, &eval_sph, same_sense)
+    tessellate_uv_trimmed_surface(
+        uv_loops,
+        TAU / CIRCLE_SEGS_FULL as f64,
+        Some(PI / 16.0),
+        true,
+        false,
+        &eval_sph,
+        same_sense,
+    )
 }
 
 fn tessellate_toroidal_face(
@@ -2684,15 +2778,26 @@ fn tessellate_toroidal_face(
     if uv_loops.is_empty() {
         return tessellate_fallback_loops(loops, same_sense);
     }
-    tessellate_uv_trimmed_surface(uv_loops, TAU / CIRCLE_SEGS_FULL as f64, &eval_tor, same_sense)
+    tessellate_uv_trimmed_surface(
+        uv_loops,
+        TAU / CIRCLE_SEGS_FULL as f64,
+        Some(TAU / 24.0),
+        true,
+        true,
+        &eval_tor,
+        same_sense,
+    )
 }
 
 /// Tessellate a general trimmed parametric surface patch `(u, v) -> Vec3`.
-/// Uses a regular clipped UV grid when spanning significant curvature so curved walls stay smooth,
-/// and falls back to exact boundary-loop hole-bridged ear clipping for narrow slivers.
+/// Supports periodic U/V hole alignment (prevents ±π seam drops on half-cylinders/tori)
+/// and 2-axis curved UV subdivision (`max_du`, optional `max_dv`) for smooth fillets & domes.
 fn tessellate_uv_trimmed_surface(
     mut uv_loops: Vec<Vec<[f64; 2]>>,
     max_du: f64,
+    max_dv: Option<f64>,
+    periodic_u: bool,
+    periodic_v: bool,
     eval: &dyn Fn(f64, f64) -> Vec3,
     same_sense: bool,
 ) -> Vec<[Vec3; 3]> {
@@ -2715,16 +2820,33 @@ fn tessellate_uv_trimmed_surface(
     if signed_area_2d(&outer) < 0.0 {
         outer.reverse();
     }
-    let holes = uv_loops;
+    let outer_u_mid = outer.iter().map(|p| p[0]).sum::<f64>() / outer.len().max(1) as f64;
+    let outer_v_mid = outer.iter().map(|p| p[1]).sum::<f64>() / outer.len().max(1) as f64;
+    // Align periodic inner hole loops to the outer loop's angular wrap window (±2π)
+    let holes: Vec<Vec<[f64; 2]>> = uv_loops
+        .into_iter()
+        .map(|h| {
+            if h.is_empty() {
+                return h;
+            }
+            let hu = h.iter().map(|p| p[0]).sum::<f64>() / h.len() as f64;
+            let hv = h.iter().map(|p| p[1]).sum::<f64>() / h.len() as f64;
+            let du_shift = if periodic_u { ((outer_u_mid - hu) / TAU).round() * TAU } else { 0.0 };
+            let dv_shift = if periodic_v { ((outer_v_mid - hv) / TAU).round() * TAU } else { 0.0 };
+            h.into_iter().map(|[u, v]| [u + du_shift, v + dv_shift]).collect()
+        })
+        .collect();
 
-    // Subdivide long UV boundary segments so chords stay tightly fitted to the curved surface
+    // Subdivide long UV boundary segments in both U and V so chords stay tightly fitted to curvature
     let subdivide_uv_loop = |lp: &[[f64; 2]]| -> Vec<[f64; 2]> {
         let mut out = Vec::with_capacity(lp.len() * 2);
         let n = lp.len();
         for i in 0..n {
             let a = lp[i];
             let b = lp[(i + 1) % n];
-            let steps = ((b[0] - a[0]).abs() / max_du).ceil().clamp(1.0, 16.0) as usize;
+            let su = ((b[0] - a[0]).abs() / max_du).ceil();
+            let sv = max_dv.map_or(1.0, |dv| ((b[1] - a[1]).abs() / dv).ceil());
+            let steps = su.max(sv).clamp(1.0, 16.0) as usize;
             for k in 0..steps {
                 let t = k as f64 / steps as f64;
                 out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
@@ -2735,8 +2857,6 @@ fn tessellate_uv_trimmed_surface(
     let outer_sub = subdivide_uv_loop(&outer);
     let holes_sub: Vec<Vec<[f64; 2]>> = holes.iter().map(|h| subdivide_uv_loop(h)).collect();
 
-    // Check if the UV box is mostly rectangular & spans > 1 angular step -> strip-grid triangulation
-    // avoids flat interior triangles cutting across the curve!
     let (mut u_min, mut u_max, mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for &[u, v] in &outer_sub {
         u_min = u_min.min(u);
@@ -2748,10 +2868,14 @@ fn tessellate_uv_trimmed_surface(
     let v_span = v_max - v_min;
     let poly_area = signed_area_2d(&outer_sub).abs();
     let bbox_area = u_span * v_span;
+    let curved_u = u_span > max_du * 1.2;
+    let curved_v = max_dv.is_some_and(|dv| v_span > dv * 1.2);
 
-    if u_span > max_du * 1.2 && bbox_area > 1e-12 && holes_sub.is_empty() && (poly_area / bbox_area) > 0.92 {
+    if (curved_u || curved_v) && bbox_area > 1e-12 && holes_sub.is_empty() && (poly_area / bbox_area) > 0.92 {
         let nu = (u_span / max_du).ceil().clamp(2.0, CIRCLE_SEGS_FULL as f64) as usize;
-        let nv = 4usize;
+        let nv = max_dv
+            .map(|dv| (v_span / dv).ceil().clamp(2.0, 24.0) as usize)
+            .unwrap_or(4);
         let mut tris = Vec::with_capacity(nu * nv * 2);
         for i in 0..nu {
             let u0 = u_min + u_span * (i as f64 / nu as f64);
@@ -2773,10 +2897,11 @@ fn tessellate_uv_trimmed_surface(
     }
 
     // General trimmed patch with holes or non-rectangular border:
-    // If spanning multiple angular steps, sample a clipped interior UV grid; otherwise exact ear-clip!
-    if u_span > max_du * 1.5 && v_span > 1e-9 && (!holes_sub.is_empty() || (poly_area / bbox_area) <= 0.92) {
-        let nu = (u_span / max_du).ceil().clamp(4.0, CIRCLE_SEGS_FULL as f64) as usize;
-        let nv = 12usize;
+    if (curved_u || curved_v) && v_span > 1e-9 && (!holes_sub.is_empty() || (poly_area / bbox_area) <= 0.92) {
+        let nu = (u_span / max_du).ceil().clamp(6.0, CIRCLE_SEGS_FULL as f64) as usize;
+        let nv = max_dv
+            .map(|dv| (v_span / dv).ceil().clamp(6.0, 24.0) as usize)
+            .unwrap_or(14);
         let mut grid_tris = Vec::new();
         for i in 0..nu {
             let u0 = u_min + u_span * (i as f64 / nu as f64);
@@ -2786,9 +2911,12 @@ fn tessellate_uv_trimmed_surface(
                 let v0 = v_min + v_span * (j as f64 / nv as f64);
                 let v1 = v_min + v_span * ((j + 1) as f64 / nv as f64);
                 let vm = 0.5 * (v0 + v1);
-                if point_in_poly_2d([um, vm], &outer_sub)
-                    && !holes_sub.iter().any(|h| point_in_poly_2d([um, vm], h))
-                {
+                let inside_hole = holes_sub.iter().any(|h| {
+                    point_in_poly_2d([um, vm], h)
+                        || (periodic_u && (point_in_poly_2d([um + TAU, vm], h) || point_in_poly_2d([um - TAU, vm], h)))
+                        || (periodic_v && (point_in_poly_2d([um, vm + TAU], h) || point_in_poly_2d([um, vm - TAU], h)))
+                });
+                if point_in_poly_2d([um, vm], &outer_sub) && !inside_hole {
                     push_quad_tris(
                         &mut grid_tris,
                         eval(u0, v0),
@@ -2978,6 +3106,7 @@ pub fn read_step_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("STEP contained only degenerate faces".into());
     }
+    mesh.smooth_angle_deg = Some(42.0);
     if mesh.faces.len() <= 50_000 {
         let inv = crate::invariants::MeshInvariants::compute(&mesh);
         if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {

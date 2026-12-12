@@ -272,3 +272,164 @@ fn cpu_thread_limit_controls_effective_threads_and_backend_label() {
     // Reset global override so other tests aren't affected
     set_max_cpu_threads(None);
 }
+
+#[test]
+fn step_solidworks_vertex_loop_hemisphere_torus_fillet_and_wrapped_strings() {
+    let step = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Wrapped\nSolidWorks\nDescription'),'2;1');\nENDSEC;\nDATA;\n\
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+#2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+#3=CARTESIAN_POINT('',(6.,0.,0.));\n\
+#4=CARTESIAN_POINT('',(0.,0.,6.));\n\
+#5=CARTESIAN_POINT('',(8.,0.,0.));\n\
+#6=CARTESIAN_POINT('',(6.,0.,2.));\n\
+#7=DIRECTION('',(0.,0.,1.));\n\
+#8=DIRECTION('',(1.,0.,0.));\n\
+#9=AXIS2_PLACEMENT_3D('',#2,#7,#8);\n\
+#10=VERTEX_POINT('',#3);\n\
+#11=VERTEX_POINT('',#4);\n\
+#12=VERTEX_POINT('',#5);\n\
+#13=VERTEX_POINT('',#6);\n\
+#14=CIRCLE('',#9,6.);\n\
+#15=EDGE_CURVE('',#10,#10,#14,.T.);\n\
+#16=ORIENTED_EDGE('',*,*,#15,.T.);\n\
+#17=EDGE_LOOP('',(#16));\n\
+#18=VERTEX_LOOP('',#11);\n\
+#19=FACE_BOUND('',#17,.T.);\n\
+#20=FACE_BOUND('',#18,.T.);\n\
+#21=SPHERICAL_SURFACE('',#9,6.);\n\
+#22=ADVANCED_FACE('domed\ncap',(#19,#20),#21,.T.);\n\
+/* Toroidal 90-degree fillet ring (R=6, r=2) from v=0 to v=pi/2 */\n\
+#23=CARTESIAN_POINT('',(0.,0.,2.));\n\
+#24=AXIS2_PLACEMENT_3D('',#23,#7,#8);\n\
+#25=CIRCLE('',#9,8.);\n\
+#26=CIRCLE('',#24,6.);\n\
+#27=EDGE_CURVE('',#12,#12,#25,.T.);\n\
+#28=EDGE_CURVE('',#13,#13,#26,.T.);\n\
+#29=ORIENTED_EDGE('',*,*,#27,.T.);\n\
+#30=ORIENTED_EDGE('',*,*,#28,.T.);\n\
+#31=EDGE_LOOP('',(#29));\n\
+#32=EDGE_LOOP('',(#30));\n\
+#33=FACE_BOUND('',#31,.T.);\n\
+#34=FACE_BOUND('',#32,.T.);\n\
+#35=TOROIDAL_SURFACE('',#9,6.,2.);\n\
+#36=ADVANCED_FACE('',(#33,#34),#35,.T.);\n\
+#37=OPEN_SHELL('',(#22,#36));\n\
+#38=SHELL_BASED_SURFACE_MODEL('cap_and_fillet',(#37));\n\
+ENDSEC;\nEND-ISO-10303-21;\n";
+
+    let mesh = read_step_bytes(step.as_bytes()).unwrap();
+    let bb = mesh.aabb();
+    assert!(bb.max.z > 5.9 && bb.max.z < 6.1, "hemisphere apex should reach z=6, got {}", bb.max.z);
+    assert!(bb.max.x > 7.9 && bb.min.x < -7.9, "torus fillet outer radius should reach +-8, got {:?}", bb);
+    assert_eq!(mesh.smooth_angle_deg, Some(42.0));
+}
+
+#[test]
+fn step_freecad_occt_nauo_parent_child_order() {
+    // OCCT/FreeCAD places rep_1 = parent, rep_2 = child in REPRESENTATION_RELATIONSHIP,
+    // disambiguated by NEXT_ASSEMBLY_USAGE_OCCURRENCE(relating=parent_pd, related=child_pd).
+    let step = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('OCCT NAUO order test'),'2;1');
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=PRODUCT_DEFINITION('parent','',#1,#1);
+#3=PRODUCT_DEFINITION('child','',#1,#1);
+#4=PRODUCT_DEFINITION_SHAPE('','',#2);
+#5=PRODUCT_DEFINITION_SHAPE('','',#3);
+#6=CARTESIAN_POINT('',(0.,0.,0.));
+#7=CARTESIAN_POINT('',(50.,0.,0.));
+#8=DIRECTION('',(0.,0.,1.));
+#9=DIRECTION('',(1.,0.,0.));
+#10=AXIS2_PLACEMENT_3D('',#6,#8,#9);
+#11=AXIS2_PLACEMENT_3D('',#7,#8,#9);
+
+/* Child solid: 10x10x10 cube at origin -> should land at x=[50..60]! */
+#20=CARTESIAN_POINT('',(0.,0.,0.));#21=CARTESIAN_POINT('',(10.,0.,0.));
+#22=CARTESIAN_POINT('',(10.,10.,0.));#23=CARTESIAN_POINT('',(0.,10.,0.));
+#24=POLY_LOOP('',(#20,#21,#22,#23));
+#25=FACE_OUTER_BOUND('',#24,.T.);
+#26=PLANE('',#10);
+#27=ADVANCED_FACE('',(#25),#26,.T.);
+#28=OPEN_SHELL('',(#27));
+#29=SHELL_BASED_SURFACE_MODEL('child_part',(#28));
+
+#30=SHAPE_REPRESENTATION('parent_rep',(#10),#1);
+#31=ADVANCED_BREP_SHAPE_REPRESENTATION('child_rep',(#29),#1);
+#32=SHAPE_DEFINITION_REPRESENTATION(#4,#30);
+#33=SHAPE_DEFINITION_REPRESENTATION(#5,#31);
+
+#40=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','inst','',#2,#3,$);
+#41=PRODUCT_DEFINITION_SHAPE('','',#40);
+#42=ITEM_DEFINED_TRANSFORMATION('','',#11,#10);
+#43=(REPRESENTATION_RELATIONSHIP('','',#30,#31)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#42)SHAPE_REPRESENTATION_RELATIONSHIP());
+#44=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#43,#41);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+
+    let mesh = read_step_bytes(step.as_bytes()).unwrap();
+    let bb = mesh.aabb();
+    assert!(bb.min.x > 49.5 && bb.max.x < 60.5, "OCCT child should land at x=[50..60], got {:?}", bb);
+}
+
+#[test]
+fn step_half_cylinder_crossing_pi_with_side_hole() {
+    // Half-cylinder (r=5, z=[0..10], theta in [pi/2 .. 3pi/2] crossing ±pi!)
+    // with a rectangular side cutout centered at theta = -pi (x=-5, y=0, z=[3..7])
+    let step = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Half cylinder crossing pi with cutout'),'2;1');
+ENDSEC;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=CARTESIAN_POINT('',(0.,0.,10.));
+#4=DIRECTION('',(0.,0.,1.));
+#5=DIRECTION('',(1.,0.,0.));
+#6=AXIS2_PLACEMENT_3D('',#2,#4,#5);
+#7=AXIS2_PLACEMENT_3D('',#3,#4,#5);
+/* Outer half-cylinder corners at theta=pi/2 (0,5) and theta=3pi/2 (0,-5) */
+#10=CARTESIAN_POINT('',(0.,5.,0.));
+#11=CARTESIAN_POINT('',(0.,-5.,0.));
+#12=CARTESIAN_POINT('',(0.,-5.,10.));
+#13=CARTESIAN_POINT('',(0.,5.,10.));
+#14=VERTEX_POINT('',#10);#15=VERTEX_POINT('',#11);#16=VERTEX_POINT('',#12);#17=VERTEX_POINT('',#13);
+#18=CIRCLE('',#6,5.);#19=CIRCLE('',#7,5.);#20=VECTOR('',#4,1.);#21=LINE('',#10,#20);
+#22=EDGE_CURVE('',#14,#15,#18,.T.);
+#23=EDGE_CURVE('',#15,#16,#21,.T.);
+#24=EDGE_CURVE('',#16,#17,#19,.F.);
+#25=EDGE_CURVE('',#17,#14,#21,.T.);
+#26=ORIENTED_EDGE('',*,*,#22,.T.);#27=ORIENTED_EDGE('',*,*,#23,.T.);
+#28=ORIENTED_EDGE('',*,*,#24,.T.);#29=ORIENTED_EDGE('',*,*,#25,.T.);
+#30=EDGE_LOOP('',(#26,#27,#28,#29));
+#31=FACE_OUTER_BOUND('',#30,.T.);
+
+/* Inner side cutout crossing ±pi at x~-4.8, y in [-1.5..+1.5], z in [3..7] */
+#40=CARTESIAN_POINT('',(-4.7697,1.5,3.));
+#41=CARTESIAN_POINT('',(-4.7697,-1.5,3.));
+#42=CARTESIAN_POINT('',(-4.7697,-1.5,7.));
+#43=CARTESIAN_POINT('',(-4.7697,1.5,7.));
+#44=POLY_LOOP('',(#40,#41,#42,#43));
+#45=FACE_BOUND('',#44,.T.);
+
+#50=CYLINDRICAL_SURFACE('',#6,5.);
+#51=ADVANCED_FACE('',(#31,#45),#50,.T.);
+#52=OPEN_SHELL('',(#51));
+#53=SHELL_BASED_SURFACE_MODEL('post_half',(#52));
+ENDSEC;
+END-ISO-10303-21;
+"#;
+
+    let mesh = read_step_bytes(step.as_bytes()).unwrap();
+    // Full half-cylinder area is pi * 5 * 10 = 157.08; cutout removes ~12 mm^2 -> area must be < 150!
+    let mut area = 0.0;
+    for f in &mesh.faces {
+        let a = mesh.verts[f.verts[0]];
+        let b = mesh.verts[f.verts[1]];
+        let c = mesh.verts[f.verts[2]];
+        area += 0.5 * (b - a).cross(c - a).len();
+    }
+    assert!(area > 125.0 && area < 150.0, "expected cutout area ~144, got {area:.2}");
+}
