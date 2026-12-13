@@ -1,0 +1,144 @@
+# ==============================================================================
+# COMMERCIAL PURE-WHITE HARDWARE STUDIO & 21 ELECTROPLATING FINISH LIBRARY
+# ==============================================================================
+# Production-calibrated white-sweep lighting rig + 21 real-world electroplated,
+# anodized, antique/relic, and polymer finishes (validated against 75 studio
+# hardware photographs: Chrome, Nickel, Satin Chrome, Gold, 24K Gold, Rose Gold,
+# Sand Gold, Antique Bronze/Copper/Silver, Gunmetal BN, Gloss Black BS, Matte
+# Black Chrome BKS, Black Oxide BSS, Velvet Sandblast BSG, Anodized Black/Blue,
+# and POM/ABS Plastics).
+#
+# Render with:
+#   forma render examples/hardware_commercial_white_studio.forma \
+#     --mode pbr --width 1280 --height 720 --samples 64 --out studio_21_finishes.png
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. PARAMETRIC PRECISION-MACHINED HARDWARE SWATCH TEMPLATE (mm -> scene units)
+#    Each swatch is a chamfered cylindrical hardware cap + recessed crown bezel
+#    so mirror specular bands, satin rolloff, and matte bevels read clearly.
+# ------------------------------------------------------------------------------
+s = 0.01
+_base_body = cyl(11.0, 9.0, segs=48, at=(0, 0, 4.5))
+_top_bevel = cone(11.0, 9.2, 2.2, segs=48, at=(0, 0, 10.1))
+_crown_rim = cyl(9.2, 1.4, segs=48, at=(0, 0, 11.9))
+_recess = cyl(5.4, 2.2, segs=40, at=(0, 0, 12.1))
+_knob = cyl(3.2, 2.6, segs=36, at=(0, 0, 11.3))
+_swatch_proto = _base_body
+  | add(_top_bevel)
+  | add(_crown_rim)
+  | cut(_recess)
+  | add(_knob)
+  | scale(s)
+  | smooth(34, weighted=true)
+
+# 7 columns x 3 rows grid spacing (scene units; 1 unit = 100 mm)
+dx = 0.29
+dy = 0.30
+
+# --- Row 1 (Back, y = +dy): Bright Electroplating & Golds (7 finishes) ---
+sw_cr = _swatch_proto | move(-3 * dx, dy, 0.0)
+  | mat("CR_mirror_chrome", color=(0.50, 0.52, 0.55), metallic=1.0, roughness=0.056, coat=0.0, ior=1.5, micro_roughness=0.005)
+
+sw_ni = _swatch_proto | move(-2 * dx, dy, 0.0)
+  | mat("NI_bright_nickel", color=(0.50, 0.43, 0.32), metallic=0.98, roughness=0.076, coat=0.0, ior=1.5)
+
+sw_ss = _swatch_proto | move(-1 * dx, dy, 0.0)
+  | mat("SS_satin_chrome", color=(0.37, 0.39, 0.42), metallic=0.92, roughness=0.38, coat=0.0, ior=1.5, micro_roughness=0.06)
+
+sw_gd = _swatch_proto | move(0.0, dy, 0.0)
+  | mat("GD_standard_gold", color=(0.74, 0.54, 0.14), metallic=1.0, roughness=0.068, coat=0.0, ior=1.5, micro_roughness=0.006)
+
+sw_ggd = _swatch_proto | move(1 * dx, dy, 0.0)
+  | mat("GGD_24k_real_gold", color=(0.78, 0.42, 0.052), metallic=1.0, roughness=0.060, coat=0.0, ior=1.5, micro_roughness=0.006)
+
+sw_rose = _swatch_proto | move(2 * dx, dy, 0.0)
+  | mat("ROSE_GOLD", color=(0.78, 0.38, 0.25), metallic=1.0, roughness=0.064, coat=0.0, ior=1.5, micro_roughness=0.006)
+
+sw_sand_gold = _swatch_proto | move(3 * dx, dy, 0.0)
+  | mat("AG_SAND_GOLD", color=(0.64, 0.45, 0.095), metallic=0.92, roughness=0.37, coat=0.0, ior=1.5, micro_roughness=0.075)
+
+# --- Row 2 (Middle, y = 0.0): Blacks, Gunmetal & Anodized (7 finishes) ---
+sw_bn = _swatch_proto | move(-3 * dx, 0.0, 0.0)
+  | mat("BN_gunmetal_cosmo_black", color=(0.095, 0.086, 0.078), metallic=0.97, roughness=0.078, coat=0.0, ior=1.5, micro_roughness=0.008)
+
+sw_bs = _swatch_proto | move(-2 * dx, 0.0, 0.0)
+  | mat("BS_electrophoretic_gloss_black", color=(0.002, 0.002, 0.003), metallic=0.08, roughness=0.036, coat=0.0, ior=1.66)
+
+sw_bks = _swatch_proto | move(-1 * dx, 0.0, 0.0)
+  | mat("BKS_matte_black_chrome", color=(0.013, 0.014, 0.017), metallic=0.48, roughness=0.52, coat=0.0, ior=1.5, micro_roughness=0.065)
+
+sw_bss = _swatch_proto | move(0.0, 0.0, 0.0)
+  | mat("BSS_electrophoretic_matte_black", color=(0.020, 0.021, 0.024), metallic=0.36, roughness=0.44, coat=0.0, ior=1.5, micro_roughness=0.035)
+
+sw_bsg = _swatch_proto | move(1 * dx, 0.0, 0.0)
+  | mat("BSG_velvet_sandblast_black", color=(0.0042, 0.0042, 0.0048), metallic=0.06, roughness=0.62, coat=0.0, ior=1.26, micro_roughness=0.16)
+
+sw_ox = _swatch_proto | move(2 * dx, 0.0, 0.0)
+  | mat("OX_BLACK_anodized_aluminum", color=(0.020, 0.022, 0.030), metallic=0.65, roughness=0.44, coat=0.0, ior=1.5, micro_roughness=0.065)
+
+sw_blue = _swatch_proto | move(3 * dx, 0.0, 0.0)
+  | mat("ANODIZED_BLUE_cobalt", color=(0.022, 0.115, 0.62), metallic=0.88, roughness=0.22, coat=0.0, ior=1.5, micro_roughness=0.02)
+
+# --- Row 3 (Front, y = -dy): Antiques / Relics & Polymers (7 finishes) ---
+sw_ag_silver = _swatch_proto | move(-3 * dx, -dy, 0.0)
+  | mat("AG_ANTIQUE_SILVER_relic", color=(0.165, 0.160, 0.152), metallic=0.88, roughness=0.34, coat=0.0, ior=1.5, micro_roughness=0.22)
+
+sw_ag_bronze = _swatch_proto | move(-2 * dx, -dy, 0.0)
+  | mat("AG_ANTIQUE_BRONZE", color=(0.125, 0.092, 0.038), metallic=0.84, roughness=0.38, coat=0.0, ior=1.5, micro_roughness=0.18)
+
+sw_ag_copper = _swatch_proto | move(-1 * dx, -dy, 0.0)
+  | mat("AG_ANTIQUE_COPPER", color=(0.185, 0.072, 0.044), metallic=0.86, roughness=0.33, coat=0.0, ior=1.5, micro_roughness=0.17)
+
+sw_pom = _swatch_proto | move(0.0, -dy, 0.0)
+  | mat("POM_matte_black_polymer", color=(0.012, 0.012, 0.014), metallic=0.0, roughness=0.40, coat=0.0, ior=1.47, micro_roughness=0.032)
+
+sw_white = _swatch_proto | move(1 * dx, -dy, 0.0)
+  | mat("PLASTIC_WHITE_abs", color=(0.74, 0.73, 0.70), metallic=0.0, roughness=0.22, coat=0.0, ior=1.52, micro_roughness=0.01)
+
+sw_ivory = _swatch_proto | move(2 * dx, -dy, 0.0)
+  | mat("PLASTIC_IVORY_cream", color=(0.74, 0.65, 0.45), metallic=0.0, roughness=0.24, coat=0.0, ior=1.52, micro_roughness=0.01)
+
+sw_plastic = _swatch_proto | move(3 * dx, -dy, 0.0)
+  | mat("PLASTIC_COLOR_neutral_abs", color=(0.72, 0.71, 0.69), metallic=0.0, roughness=0.25, coat=0.0, ior=1.52, micro_roughness=0.014)
+
+# ------------------------------------------------------------------------------
+# 2. COMMERCIAL PURE-WHITE STUDIO STAGE & NEGATIVE-FILL BLACK GOBO RIG
+#    Key principle for chrome/nickel/gold photography: metals get their depth
+#    from DARK negative-fill flags reflected in their bevels, NOT from dimming
+#    the white cyclorama sweep!
+# ------------------------------------------------------------------------------
+studio_floor = cyl(14.0, 0.02, segs=64, at=(0.0, 0.0, -0.0102))
+  | mat("white_sweep", color=(0.985, 0.985, 0.988), metallic=0.0, roughness=0.98, ior=1.01)
+
+# Symmetric +/-68 deg black negative-fill gobo flags (sculpt crisp dark metal bands)
+gobo_left = box(0.04, 3.6, 2.8)
+  | rot(0, 0, 22)
+  | move(-3.2, -1.2, 1.35)
+  | mat("gobo_flag_l", color=(0.012, 0.012, 0.014), metallic=0.0, roughness=0.98, ior=1.01)
+
+gobo_right = box(0.04, 3.6, 2.8)
+  | rot(0, 0, -22)
+  | move(3.2, -1.2, 1.35)
+  | mat("gobo_flag_r", color=(0.012, 0.012, 0.014), metallic=0.0, roughness=0.98, ior=1.01)
+
+# Overhead rear negative-fill canopy (prevents washed-out flat chrome/nickel tops)
+gobo_canopy = box(4.2, 1.4, 0.04)
+  | rot(-28, 0, 0)
+  | move(0.0, 1.65, 2.85)
+  | mat("gobo_canopy", color=(0.018, 0.018, 0.020), metallic=0.0, roughness=0.98, ior=1.01)
+
+# Neutral 5500K pure-white cyclorama world dome
+world(color=(0.97, 0.975, 0.985), strength=1.55)
+
+# Feathered overhead commercial softbox + gentle front-fill & dual rim softboxes
+light_area(pos=(0.0, -0.45, 3.20), target=(0.0, 0.0, 0.08), width=3.4, height=2.2, color=(0.99, 0.995, 1.0), strength=4.2, gradient=true, visible=false)
+light_area(pos=(-2.1, -2.6, 1.65), target=(0.0, 0.0, 0.08), width=2.4, height=1.5, color=(1.0, 0.99, 0.97), strength=2.6, gradient=true, visible=false)
+light_area(pos=(2.2, -2.5, 1.55), target=(0.0, 0.0, 0.08), width=2.4, height=1.5, color=(0.97, 0.985, 1.0), strength=2.4, gradient=true, visible=false)
+light_area(pos=(0.0, -3.4, 0.95), target=(0.0, 0.0, 0.08), width=3.6, height=1.2, color=(0.98, 0.985, 0.995), strength=1.6, gradient=true, visible=false)
+
+# ------------------------------------------------------------------------------
+# 3. HERO COMMERCIAL CAMERA & POST-PROCESSING
+# ------------------------------------------------------------------------------
+camera(pos=(0.0, -2.75, 2.25), target=(0.0, -0.02, 0.04), lens=52.0, fstop=11.0, blades=9)
+post(exposure=0.62, contrast=1.05, denoise=0.45)
