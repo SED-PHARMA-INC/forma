@@ -5,11 +5,13 @@
 //! asset processing (import .glb/.obj/.stl/.step/.stp -> decimate/transform/boolean -> export).
 //!
 //! Endpoints:
-//!   GET  /health                              -> {"status":"ok","version":"...","workers":N}
+//!   GET  /health                              -> {"status":"ok","version":"...","workers":N,"pbr_render":true,"device":"..."}
 //!   GET  /spec[?dialect=compact|gbnf=1|topic=] -> Forma-Pipe/DSL spec, topic spec, or GBNF grammar
-//!   POST /v1/eval                             -> Evaluate Forma-Pipe with optional base64 `assets` and `unit` (default m)
+//!   POST /v1/eval                             -> Evaluate Forma-Pipe with optional base64 `assets`, `unit`, and `mode` (`quad`|`pbr`|`clay`|`wireframe`)
+//!   POST /v1/render                           -> Dedicated PBR/Clay/Wireframe path-traced PNG render endpoint (defaults `format="png"`, `mode="pbr"`)
 //!   POST /v1/process                          -> Direct asset processor (import -> scale/center_z0/decimate -> export; optional `unit`)
 
+use forma_core::studio::{ComputeDevice, RenderMode};
 use forma_core::{MeshInvariants, Scene};
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
 use serde_json::{json, Value};
@@ -128,6 +130,7 @@ fn parse_args() -> Config {
                        GET  /health\n\
                        GET  /spec[?dialect=compact|gbnf=1|topic=deform|curves|uv|remesh|scene]\n\
                        POST /v1/eval\n\
+                       POST /v1/render\n\
                        POST /v1/process"
                 );
                 std::process::exit(0);
@@ -228,7 +231,7 @@ fn content_type_for(fmt: &str) -> &'static str {
     }
 }
 
-fn handle_eval(body: &[u8]) -> HttpResponse {
+fn handle_eval(body: &[u8], default_format: &str, default_mode: &str) -> HttpResponse {
     let t0 = Instant::now();
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -246,10 +249,37 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     let format = req
         .get("format")
         .and_then(|v| v.as_str())
-        .unwrap_or("json")
+        .unwrap_or(default_format)
         .trim_start_matches('.')
         .to_lowercase();
-    let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
+    let mode_s = req
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_mode)
+        .trim()
+        .to_lowercase();
+    let size = (req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize).clamp(64, 2048);
+    let width = (req.get("width").and_then(|v| v.as_u64()).unwrap_or(size as u64) as usize).clamp(64, 2048);
+    let height = (req.get("height").and_then(|v| v.as_u64()).unwrap_or(size as u64) as usize).clamp(64, 2048);
+    let samples = (req
+        .get("samples")
+        .or_else(|| req.get("spp"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(32) as usize)
+        .clamp(1, 256);
+    let device_s = req.get("device").and_then(|v| v.as_str()).unwrap_or("auto");
+    let compute_device = match ComputeDevice::parse(device_s) {
+        Ok(d) => d,
+        Err(e) => return HttpResponse::json(400, "Bad Request", json!({ "ok": false, "error": e })),
+    };
+    let pbr_mode = if format == "png" && mode_s != "quad" && mode_s != "preview" {
+        match RenderMode::parse(&mode_s) {
+            Ok(m) => Some(m),
+            Err(e) => return HttpResponse::json(400, "Bad Request", json!({ "ok": false, "error": e })),
+        }
+    } else {
+        None
+    };
     let part = req.get("part").and_then(|v| v.as_str());
 
     let mut scene = Scene::new();
@@ -303,6 +333,33 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         }));
         resp.headers.push(("X-Forma-Exec-Ms".into(), format!("{ms:.2}")));
         return resp;
+    }
+
+    if let Some(render_mode) = pbr_mode {
+        return match scene.render_pbr_png_bytes_with_device(
+            part,
+            width,
+            height,
+            samples,
+            render_mode,
+            compute_device,
+        ) {
+            Ok(bytes) => HttpResponse {
+                status: 200,
+                reason: "OK",
+                content_type: "image/png",
+                headers: vec![
+                    ("X-Forma-Exec-Ms".into(), format!("{:.2}", t0.elapsed().as_secs_f64() * 1000.0)),
+                    ("X-Forma-Render-Mode".into(), mode_s),
+                    ("X-Forma-Samples".into(), samples.to_string()),
+                    ("X-Forma-Width".into(), width.to_string()),
+                    ("X-Forma-Height".into(), height.to_string()),
+                    ("X-Forma-Device".into(), forma_core::pathtrace::active_compute_backend(compute_device)),
+                ],
+                body: bytes,
+            },
+            Err(e) => HttpResponse::json(422, "Unprocessable Entity", json!({ "ok": false, "error": e.to_string() })),
+        };
     }
 
     let mesh = match scene.merged_mesh(part) {
@@ -464,7 +521,7 @@ fn apply_remaining_deadline(reader: &mut BufReader<TcpStream>, deadline: Instant
 fn handle_connection(mut stream: TcpStream, workers: usize) {
     let deadline = Instant::now() + REQUEST_READ_DEADLINE;
     let _ = stream.set_read_timeout(Some(REQUEST_READ_DEADLINE));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
 
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -594,6 +651,8 @@ fn handle_connection(mut stream: TcpStream, workers: usize) {
             "status": "ok",
             "version": VERSION,
             "workers": workers,
+            "pbr_render": true,
+            "device": forma_core::pathtrace::active_compute_backend(ComputeDevice::Auto),
         })),
         ("GET", "/spec") => {
             let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
@@ -611,14 +670,15 @@ fn handle_connection(mut stream: TcpStream, workers: usize) {
                 HttpResponse::text(200, "OK", SPEC_PIPE.to_string())
             }
         }
-        ("POST", "/v1/eval") => handle_eval(&body),
+        ("POST", "/v1/eval") => handle_eval(&body, "json", "quad"),
+        ("POST", "/v1/render") => handle_eval(&body, "png", "pbr"),
         ("POST", "/v1/process") => handle_process(&body),
         _ => HttpResponse::json(
             404,
             "Not Found",
             json!({
                 "ok": false,
-                "error": format!("unknown route {method} {target}; valid endpoints: GET /health, GET /spec, POST /v1/eval, POST /v1/process")
+                "error": format!("unknown route {method} {target}; valid endpoints: GET /health, GET /spec, POST /v1/eval, POST /v1/render, POST /v1/process")
             }),
         ),
     }))
@@ -763,5 +823,48 @@ mod tests {
         assert!(resp2.starts_with("HTTP/1.1 400 Bad Request\r\n"), "got: {resp2}");
 
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn handle_eval_and_render_support_pbr_png_mode() {
+        let code = r#"
+p = cyl(0.18, 0.28, segs=24, at=(0, 0, 0.14))
+  | mat("chrome", color=(0.91, 0.94, 0.98), metallic=1.0, roughness=0.06)
+world(color=(0.95, 0.96, 0.98), strength=1.0)
+camera(pos=(0.6, -0.9, 0.45), target=(0, 0, 0.14), lens=50)
+"#;
+        // 1. POST /v1/eval with format="png", mode="pbr"
+        let req1 = json!({
+            "code": code,
+            "format": "png",
+            "mode": "pbr",
+            "width": 64,
+            "height": 64,
+            "spp": 2,
+            "device": "cpu"
+        });
+        let resp1 = handle_eval(req1.to_string().as_bytes(), "json", "quad");
+        assert_eq!(resp1.status, 200, "eval pbr failed: {}", String::from_utf8_lossy(&resp1.body));
+        assert_eq!(resp1.content_type, "image/png");
+        assert!(resp1.body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert!(resp1.headers.iter().any(|(k, v)| k == "X-Forma-Render-Mode" && v == "pbr"));
+
+        // 2. POST /v1/render defaults to format="png" & mode="pbr"
+        let req2 = json!({
+            "code": code,
+            "width": 64,
+            "height": 64,
+            "samples": 2,
+            "device": "cpu"
+        });
+        let resp2 = handle_eval(req2.to_string().as_bytes(), "png", "pbr");
+        assert_eq!(resp2.status, 200, "render pbr failed: {}", String::from_utf8_lossy(&resp2.body));
+        assert_eq!(resp2.content_type, "image/png");
+        assert!(resp2.body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+        // 3. Invalid mode returns 400 Bad Request
+        let req3 = json!({ "code": code, "format": "png", "mode": "bogus_mode" });
+        let resp3 = handle_eval(req3.to_string().as_bytes(), "json", "quad");
+        assert_eq!(resp3.status, 400);
     }
 }
